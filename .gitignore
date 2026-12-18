@@ -11,3 +11,17 @@ __pycache__/
 
 # Secrets - never commit these
 .env
+
+# Flask instance folder (local config, logs, uploads)
+instance/
+
+# Local editor and OS clutter
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Testing and tooling caches
+.pytest_cache/
+.coverage
+htmlcov/

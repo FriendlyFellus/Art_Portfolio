@@ -13,7 +13,7 @@ def create_app():
     db.init_app(app)
     migrate.init_app(app, db, directory=os.path.join(os.path.dirname(__file__), "migrations"))
     from users_service import models
-    from users_service.auth import auth_bp
+    from users_service.routes import auth_bp
     app.register_blueprint(auth_bp)
 
     @app.get("/health")
