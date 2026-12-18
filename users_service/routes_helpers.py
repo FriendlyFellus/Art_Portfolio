@@ -22,8 +22,7 @@ def user_to_dict(user):
     # Never include password_hash in a response.
     return {
         "id": user.id,
-        "username": user.username,
-        "role": user.role,
+        "username": user.username
     }
 
 def issue_token(user):
@@ -31,7 +30,6 @@ def issue_token(user):
     claims = {
         "sub": str(user.id),
         "username": user.username,
-        "role": user.role,
         "iat": now,
         "exp": now + timedelta(minutes=TOKEN_TTL_MINUTES),
     }
@@ -49,7 +47,7 @@ def login_required(view):
     return wrapper
 
 
-def admin_required(view):
+#def admin_required(view):
     @wraps(view)
     @login_required
     def wrapper(*args, **kwargs):
