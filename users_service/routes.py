@@ -1,11 +1,11 @@
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, current_app, g
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import generate_password_hash, check_password_hash
 
 from users_service.routes_helpers import (
     user_to_dict,
     issue_token,
-    TOKEN_TTL_MINUTES,
+    login_required
 )
 from users_service.extensions import db, limiter
 from users_service.models import User
@@ -72,6 +72,123 @@ def login():
     return jsonify({
         "token": issue_token(user),
         "token_type": "Bearer",
-        "expires_in": TOKEN_TTL_MINUTES * 60,
+        "expires_in": current_app.config["TOKEN_TTL_MINUTES"] * 60,
         "user": user_to_dict(user),
     })
+
+@auth_bp.get("/profile")
+@login_required
+def get_profile():
+    """Return the authenticated user's own profile.
+
+    Identity comes ONLY from the verified JWT in g.current_user (set by the
+    before_request hook). No id or username is accepted from the URL or body.
+    """
+    user = User.query.get(g.current_user["id"])
+
+    if user is None:
+        # Token was valid but the user row is gone (e.g. deleted account).
+        return error_response(
+            "user_not_found",
+            "The authenticated user no longer exists.",
+            404,
+        )
+
+    return jsonify({
+        "id": user.id,
+        "username": user.username,
+        "created_at": user.created_at.isoformat(),
+    }), 200
+
+@auth_bp.patch("/profile")
+@login_required
+def edit_profile():
+    """Update the authenticated user's own profile.
+
+    Identity comes ONLY from the verified JWT in g.current_user.
+    Only `username` is updatable in this lesson; password changes are
+    out of scope and will be handled separately.
+    """
+    user = User.query.get(g.current_user["id"])
+    if user is None:
+        return error_response(
+            "user_not_found",
+            "The authenticated user no longer exists.",
+            404,
+        )
+
+    data = request.get_json(silent=True) or {}
+
+    # Reject unknown fields so typos / unsupported updates fail loudly.
+    allowed = {"username"}
+    unknown = set(data.keys()) - allowed
+    if unknown:
+        return error_response(
+            "validation_error",
+            f"Unsupported field(s): {', '.join(sorted(unknown))}.",
+            400,
+        )
+
+    if "username" not in data:
+        return error_response(
+            "validation_error",
+            "Field 'username' is required.",
+            400,
+        )
+
+    # Validate username using the same rules as /register.
+    new_username = data["username"]
+    if not isinstance(new_username, str):
+        return error_response(
+            "validation_error",
+            "Username must be a string.",
+            400,
+        )
+    new_username = new_username.strip()
+    if not 3 <= len(new_username) <= 32:
+        return error_response(
+            "validation_error",
+            "Username must be 3-32 characters.",
+            400,
+        )
+
+    user.username = new_username
+
+    try:
+        db.session.commit()
+    except IntegrityError:
+        # Only username has a unique constraint, so this is the collision case.
+        db.session.rollback()
+        return error_response(
+            "username_taken",
+            "That username is already registered.",
+            409,
+        )
+
+    return jsonify({
+        "id": user.id,
+        "username": user.username,
+        "created_at": user.created_at.isoformat(),
+    }), 200
+
+@auth_bp.get("/admin/users")
+@login_required
+def admin_users():
+    """Admin-only: list all users. Requires a valid JWT (auth) and role == 'admin' (authz)."""
+    if g.current_user["role"] != "admin":
+        return error_response(
+            "forbidden",
+            "Admin role required.",
+            403,
+        )
+
+    users = User.query.order_by(User.id).all()
+    return jsonify([
+        {
+            "id": u.id,
+            "username": u.username,
+            "role": u.role,
+            "created_at": u.created_at.isoformat(),
+        }
+        for u in users
+    ]), 200

@@ -1,0 +1,3 @@
+- GET /recipes — response depends on current user (public + private + admin), shared cache could leak private recipes.
+- GET /recipes/mine — only shows current user’s recipes, must not be shared.
+- Any POST/PATCH/DELETE — writes, must never be cached.
