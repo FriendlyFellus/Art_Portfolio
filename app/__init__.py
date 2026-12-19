@@ -50,12 +50,36 @@ def create_app(config_name="development"):
     import users_service.models 
     from users_service.routes import auth_bp
     from app.routes.home import home_bp
+    from artworks_service.artworks_routes import artworks_bp
 
     print("REGISTERING BLUEPRINTS:", auth_bp, home_bp)
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(home_bp)
-    
+    app.register_blueprint(artworks_bp, url_prefix="/artworks")
+
+    from werkzeug.exceptions import HTTPException
+
+    def error_response(code, message, status):
+        return jsonify({"error": {"code": code, "message": message}}), status
+
+    CODES = {
+        400: "validation_error",
+        401: "unauthorized",
+        403: "forbidden",
+        404: "not_found",
+        405: "method_not_allowed",
+        429: "rate_limited",
+    }
+
+    @app.errorhandler(HTTPException)
+    def handle_http_error(e):
+        return error_response(CODES.get(e.code, "http_error"), e.description, e.code)
+
+    @app.errorhandler(500)
+    def handle_server_error(e):
+        db.session.rollback()
+        return error_response("internal_error", "Something went wrong on our side.", 500)
 
     @app.teardown_appcontext
     def close_db(exception):

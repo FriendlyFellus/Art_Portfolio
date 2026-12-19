@@ -1,19 +1,20 @@
 from flask import g
 
-def recipe_to_dict(recipe):
+def artwork_to_dict(artwork):
     return {
-        "id": recipe.id,
-        "title": recipe.title,
-        "ingredients": recipe.ingredients,
-        "instructions": recipe.instructions,
-        "is_public": bool(recipe.is_public),
-        "user_id": recipe.user_id,
+        "id": artwork.id,
+        "title": artwork.title,
+        "description": artwork.description,
+        "image_path": artwork.image_path,
+        "posted_on": artwork.posted_on.isoformat() if artwork.posted_on else None,
+        "user_id": artwork.user_id,
     }
 
-def is_owner_or_admin(recipe):
+
+def is_owner_or_admin(artwork):
     user = g.current_user
     if user is None:
         return False
     if user["role"] == "admin":
         return True
-    return recipe.user_id == user["id"]
+    return artwork.user_id == user["id"]

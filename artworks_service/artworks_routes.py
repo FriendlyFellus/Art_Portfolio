@@ -1,149 +1,166 @@
-
-from flask import Blueprint, request, jsonify,g
-import sqlite3
-from artworks_service.auth_helpers import login_required, internal_service_required
+from flask import Blueprint, request, jsonify, g
+from artworks_service.auth_helpers import login_required
 from artworks_service.extensions import db, limiter
-from artworks_service.models import Recipe, Favorite
-from artworks_service.recipe_helpers import is_owner_or_admin, recipe_to_dict
-from artworks_service.recipe_service import (
-    list_favorites_for_user, 
-    list_recipes_for_user, 
-    get_recipe_by_id,
-    favorite_recipe,
-    unfavorite_recipe
+from artworks_service.models import Artwork
+from artworks_service.artworks_helpers import is_owner_or_admin, artwork_to_dict
+from artworks_service.artworks_service import (
+    list_favorites_for_user,
+    list_artworks,
+    get_artwork_by_id,
+    favorite_artwork,
+    unfavorite_artwork,
 )
-recipes_bp = Blueprint("recipe", __name__)
 
-@recipes_bp.get("")
-#@cache.cached()
-def list_recipes():
-    """Public recipes for everyone; a logged-in user also sees their own private
-    ones; an admin sees everything."""
-    user = g.current_user
-    recipes = list_recipes_for_user(user)
-    return jsonify([recipe_to_dict(r) for r in recipes])
+artworks_bp = Blueprint("artwork", __name__)
 
-@recipes_bp.get("/<int:recipe_id>")
-#@cache.cached()
-def get_recipe(recipe_id):
-    recipe = get_recipe_by_id(recipe_id)
-    if recipe is None:
-        return jsonify({"error": "recipe not found"}), 404
 
-    if not recipe.is_public:
-        if g.current_user is None:
-            return jsonify({"error": "authentication required"}), 401
-        # is_owner_or_admin currently expects a row; we need it to work with models
-        if not is_owner_or_admin(recipe):
-            return jsonify({"error": "this recipe is private"}), 403
+def error_response(code, message, status):
+    return jsonify({"error": {"code": code, "message": message}}), status
 
-    return jsonify(recipe_to_dict(recipe))
+DEFAULT_PER_PAGE = 10
+MAX_PER_PAGE = 50
 
-@recipes_bp.post("")
-@login_required
-def create_recipe():
-    data = request.get_json(silent=True)
-    if not data or not data.get("title") or not data.get("ingredients"):
-        return jsonify({"error": "title and ingredients are required"}), 400
 
-    recipe = Recipe(
-        title=data["title"],
-        ingredients=data["ingredients"],
-        instructions=data.get("instructions",""),
-        is_public=data.get("is_public", True),
-        user_id=g.current_user["id"]
-    )
-
+def parse_pagination():
+    """Return (page, per_page, error). error is a ready-made response or None."""
     try:
-        db.session.add(recipe)
-        db.session.commit()
-    except sqlite3.IntegrityError:
-        return jsonify({"error": "a recipe with that title already exists"}), 409
+        page = int(request.args.get("page", 1))
+        per_page = int(request.args.get("per_page", DEFAULT_PER_PAGE))
+    except ValueError:
+        return None, None, error_response(
+            "validation_error", "page and per_page must be integers.", 400
+        )
 
-    return jsonify(recipe_to_dict(recipe)), 201
+    if page < 1 or per_page < 1 or per_page > MAX_PER_PAGE:
+        return None, None, error_response(
+            "validation_error",
+            f"page must be at least 1 and per_page must be between 1 and {MAX_PER_PAGE}.",
+            400,
+        )
+    return page, per_page, None
 
-@recipes_bp.patch("/<int:recipe_id>")
+@artworks_bp.get("")
+def list_all_artworks():
+    """Artworks are public: anyone can browse the portfolio."""
+    page, per_page, err = parse_pagination()
+    if err:
+        return err
+
+    result = list_artworks(page, per_page)
+    return jsonify({
+        "items": [artwork_to_dict(a) for a in result.items],
+        "page": result.page,
+        "per_page": result.per_page,
+        "total": result.total,
+        "pages": result.pages,
+    })
+
+
+@artworks_bp.get("/<int:artwork_id>")
+def get_artwork(artwork_id):
+    artwork = get_artwork_by_id(artwork_id)
+    if artwork is None:
+        return error_response("not_found", "Artwork not found.", 404)
+    return jsonify(artwork_to_dict(artwork))
+
+
+@artworks_bp.post("")
 @login_required
-def update_recipe(recipe_id):
-    recipe = get_recipe_by_id(recipe_id)
-    if recipe is None:
-        return jsonify({"error": "recipe not found"}), 404
+def create_artwork():
+    data = request.get_json(silent=True)
+    required = ("title", "description", "image_path")
+    if not data or not all(data.get(field) for field in required):
+        return error_response(
+            "validation_error",
+            "title, description and image_path are required.",
+            400,
+        )
 
-    if not is_owner_or_admin(recipe):
-        return jsonify({"error": "you can only edit your own recipes"}), 403
+    artwork = Artwork(
+        title=data["title"],
+        description=data["description"],
+        image_path=data["image_path"],
+        user_id=g.current_user["id"],
+    )
+    db.session.add(artwork)
+    db.session.commit()
+
+    return jsonify(artwork_to_dict(artwork)), 201
+
+
+@artworks_bp.patch("/<int:artwork_id>")
+@login_required
+def update_artwork(artwork_id):
+    artwork = get_artwork_by_id(artwork_id)
+    if artwork is None:
+        return error_response("not_found", "Artwork not found.", 404)
+
+    if not is_owner_or_admin(artwork):
+        return error_response("forbidden", "You can only edit your own artworks.", 403)
 
     data = request.get_json(silent=True)
     if not data:
-        return jsonify({"error": "a JSON body is required"}), 400
+        return error_response("validation_error", "A JSON body is required.", 400)
 
     updated = False
-
-    for column in ("title", "ingredients", "instructions"):
+    for column in ("title", "description", "image_path"):
         if column in data:
-            setattr(recipe, column, data[column])
+            setattr(artwork, column, data[column])
             updated = True
 
-    if "is_public" in data:
-        recipe.is_public = data["is_public"]
-        updated = True
-
     if not updated:
-        return jsonify({"error": "nothing to update"}), 400
+        return error_response("validation_error", "Nothing to update.", 400)
 
-    try:
-        db.session.commit()
-    except sqlite3.IntegrityError:
-        return jsonify({"error": "a recipe with that title already exists"}), 409
-
-    return jsonify(recipe_to_dict(recipe))
+    db.session.commit()
+    return jsonify(artwork_to_dict(artwork))
 
 
-@recipes_bp.get("/mine")
+@artworks_bp.get("/mine")
 @login_required
-@internal_service_required
-def list_my_recipes():
+def list_my_artworks():
     user_id = g.current_user["id"]
-    recipes = Recipe.query.filter_by(user_id=user_id).order_by(Recipe.id).all()
-    return jsonify([recipe_to_dict(r) for r in recipes])
+    artworks = Artwork.query.filter_by(user_id=user_id).order_by(Artwork.id).all()
+    return jsonify([artwork_to_dict(a) for a in artworks])
 
-@recipes_bp.delete("/<int:recipe_id>")
+
+@artworks_bp.delete("/<int:artwork_id>")
 @login_required
-def delete_recipe(recipe_id):
-    recipe = get_recipe_by_id(recipe_id)
-    if recipe is None:
-        return jsonify({"error": "recipe not found"}), 404
-    if not is_owner_or_admin(recipe):
-        return jsonify({"error": "you can only delete your own recipes"}), 403
-    db.session.delete(recipe)
+def delete_artwork(artwork_id):
+    artwork = get_artwork_by_id(artwork_id)
+    if artwork is None:
+        return error_response("not_found", "Artwork not found.", 404)
+    if not is_owner_or_admin(artwork):
+        return error_response("forbidden", "You can only delete your own artworks.", 403)
+    db.session.delete(artwork)
     db.session.commit()
     return "", 204
 
-@recipes_bp.route("/<int:recipe_id>/favorite", methods=["POST"])
+
+@artworks_bp.route("/<int:artwork_id>/favorite", methods=["POST"])
 @login_required
 @limiter.limit("10 per minute")
-def favorite_recipe_route(recipe_id):
+def favorite_artwork_route(artwork_id):
     user_id = g.current_user["id"]
-    favorite = favorite_recipe(user_id, recipe_id)
-
+    favorite = favorite_artwork(user_id, artwork_id)
     if favorite is None:
-        return jsonify({"error": "recipe not found"}), 404
-    else:
-        return jsonify({"status": "favorited", "recipe_id": recipe_id}), 201
+        return error_response("not_found", "Artwork not found.", 404)
+    return jsonify({"status": "favorited", "artwork_id": artwork_id}), 201
 
-@recipes_bp.route("/<int:recipe_id>/favorite", methods=["DELETE"])
+
+@artworks_bp.route("/<int:artwork_id>/favorite", methods=["DELETE"])
 @login_required
 @limiter.limit("10 per minute")
-def unfavorite_recipe_route(recipe_id):
+def unfavorite_artwork_route(artwork_id):
     user_id = g.current_user["id"]
-    favorite = unfavorite_recipe(user_id, recipe_id)
+    favorite = unfavorite_artwork(user_id, artwork_id)
     if favorite is None:
-        return jsonify({"error": "recipe not found"}), 404
-    else:
-        return jsonify({"status": "unfavorited", "recipe_id": recipe_id}), 204
+        return error_response("not_found", "Artwork not found.", 404)
+    return "", 204
 
-@recipes_bp.get("/mine/favorites")
+
+@artworks_bp.get("/mine/favorites")
 @login_required
 def list_my_favorites():
     user_id = g.current_user["id"]
-    recipes = list_favorites_for_user(user_id)
-    return jsonify([recipe_to_dict(r) for r in recipes])
+    artworks = list_favorites_for_user(user_id)
+    return jsonify([artwork_to_dict(a) for a in artworks])
