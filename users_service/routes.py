@@ -16,6 +16,26 @@ auth_bp = Blueprint("auth", __name__)
 def error_response(code, message, status):
     return jsonify({"error": {"code": code, "message": message}}), status
 
+import re
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def clean_email(value):
+    """Return (email, error_message). Trims and lowercases."""
+    if not isinstance(value, str):
+        return None, "Email must be a string."
+    value = value.strip().lower()
+    if not value or len(value) > 254 or not EMAIL_RE.match(value):
+        return None, "A valid email address is required."
+    return value, None
+
+
+def conflict_response(exc):
+    """Tell a taken email apart from a taken username (works on Postgres and SQLite)."""
+    if "email" in str(exc.orig).lower():
+        return error_response("email_taken", "That email is already registered.", 409)
+    return error_response("username_taken", "That username is already registered.", 409)
 
 @auth_bp.post("/register")
 @limiter.limit("3 per minute")
@@ -23,34 +43,41 @@ def register():
     data = request.get_json(silent=True) or {}
     username = data.get("username")
     password = data.get("password")
+    email = data.get("email")
 
-    if not isinstance(username, str) or not isinstance(password, str):
-        return error_response("validation_error", "Username and password are required.", 400)
+    if not isinstance(username, str) or not isinstance(password, str) or email is None:
+        return error_response("validation_error", "Username, email and password are required.", 400)
 
     username = username.strip()
 
     if not username or not password:
-        return error_response("validation_error", "Username and password are required.", 400)
+        return error_response("validation_error", "Username, email and password are required.", 400)
     if not 3 <= len(username) <= 32:
         return error_response("validation_error", "Username must be 3-32 characters.", 400)
     if not 8 <= len(password) <= 128:
         return error_response("validation_error", "Password must be 8-128 characters.", 400)
 
+    email, email_err = clean_email(email)
+    if email_err:
+        return error_response("validation_error", email_err, 400)
+
     user = User(
         username=username,
+        email=email,
         password_hash=generate_password_hash(password),
     )
 
     try:
         db.session.add(user)
         db.session.commit()
-    except IntegrityError:
+    except IntegrityError as e:
         db.session.rollback()
-        return error_response("username_taken", "That username is already registered.", 409)
+        return conflict_response(e)
 
     return jsonify({
         "id": user.id,
         "username": user.username,
+        "email": user.email,
         "created_at": user.created_at.isoformat(),
     }), 201
 
@@ -97,7 +124,8 @@ def get_profile():
     return jsonify({
         "id": user.id,
         "username": user.username,
-        "created_at": user.created_at.isoformat(),
+        "email": user.email,
+        "created_at": user.created_at.isoformat()
     }), 200
 
 @auth_bp.patch("/profile")
@@ -120,7 +148,7 @@ def edit_profile():
     data = request.get_json(silent=True) or {}
 
     # Reject unknown fields so typos / unsupported updates fail loudly.
-    allowed = {"username"}
+    allowed = {"username", "email"}
     unknown = set(data.keys()) - allowed
     if unknown:
         return error_response(
@@ -129,45 +157,34 @@ def edit_profile():
             400,
         )
 
-    if "username" not in data:
-        return error_response(
-            "validation_error",
-            "Field 'username' is required.",
-            400,
-        )
+    if not data:
+        return error_response("validation_error", "Provide 'username' and/or 'email'.", 400)
 
-    # Validate username using the same rules as /register.
-    new_username = data["username"]
-    if not isinstance(new_username, str):
-        return error_response(
-            "validation_error",
-            "Username must be a string.",
-            400,
-        )
-    new_username = new_username.strip()
-    if not 3 <= len(new_username) <= 32:
-        return error_response(
-            "validation_error",
-            "Username must be 3-32 characters.",
-            400,
-        )
+    if "username" in data:
+        new_username = data["username"]
+        if not isinstance(new_username, str):
+            return error_response("validation_error", "Username must be a string.", 400)
+        new_username = new_username.strip()
+        if not 3 <= len(new_username) <= 32:
+            return error_response("validation_error", "Username must be 3-32 characters.", 400)
+        user.username = new_username
 
-    user.username = new_username
+    if "email" in data:
+        new_email, email_err = clean_email(data["email"])
+        if email_err:
+            return error_response("validation_error", email_err, 400)
+        user.email = new_email
 
     try:
         db.session.commit()
-    except IntegrityError:
-        # Only username has a unique constraint, so this is the collision case.
+    except IntegrityError as e:
         db.session.rollback()
-        return error_response(
-            "username_taken",
-            "That username is already registered.",
-            409,
-        )
+        return conflict_response(e)
 
     return jsonify({
         "id": user.id,
         "username": user.username,
+        "email": user.email,
         "created_at": user.created_at.isoformat(),
     }), 200
 
