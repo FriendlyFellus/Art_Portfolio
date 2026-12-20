@@ -1,58 +1,61 @@
 import os
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from flask import g, jsonify, request
+from flask import g, jsonify, current_app
 import jwt
 from dotenv import load_dotenv
 
 load_dotenv()
-
-JWT_SECRET = os.environ.get("JWT_SECRET")
-JWT_ALGORITHM = "HS256"
-TOKEN_TTL_MINUTES = 60
-
-if not JWT_SECRET:
-    raise RuntimeError(
-        "JWT_SECRET is not set. Copy .env.example to .env and put a long random "
-        "secret in it (the .env file is gitignored and must never be committed)."
-    )
 
 
 def user_to_dict(user):
     # Never include password_hash in a response.
     return {
         "id": user.id,
-        "username": user.username
+        "username": user.username,
     }
 
+
 def issue_token(user):
+    secret = current_app.config["JWT_SECRET"]
+    ttl = current_app.config["TOKEN_TTL_MINUTES"]
+    alg = current_app.config["JWT_ALGORITHM"]
+
     now = datetime.now(timezone.utc)
     claims = {
         "sub": str(user.id),
         "username": user.username,
+        "role": getattr(user, "role", "user"),
         "iat": now,
-        "exp": now + timedelta(minutes=TOKEN_TTL_MINUTES),
+        "exp": now + timedelta(minutes=ttl),
     }
-    return jwt.encode(claims, JWT_SECRET, algorithm=JWT_ALGORITHM)
+    return jwt.encode(claims, secret, algorithm=alg)
+
 
 def login_required(view):
     @wraps(view)
     def wrapper(*args, **kwargs):
-        header = request.headers.get("Authorization", "")
-        if not header:
-            return jsonify({"error": "authentication required"}), 401
         if g.current_user is None:
-            return jsonify({"error": "invalid or expired token"}), 403
+            return jsonify({
+                "error": {
+                    "code": "authentication_required",
+                    "message": "Authentication required.",
+                }
+            }), 401
         return view(*args, **kwargs)
     return wrapper
 
 
-#def admin_required(view):
+def admin_required(view):
     @wraps(view)
     @login_required
     def wrapper(*args, **kwargs):
         if g.current_user["role"] != "admin":
-            return jsonify({"error": "admin role required"}), 403
+            return jsonify({
+                "error": {
+                    "code": "forbidden",
+                    "message": "Admin role required.",
+                }
+            }), 403
         return view(*args, **kwargs)
-
     return wrapper
