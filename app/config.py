@@ -42,9 +42,8 @@ class DevelopmentConfig(Config):
 
 class TestingConfig(Config):
     DATABASE = os.environ.get("TEST_DATABASE_PATH", "instance/test.db")
-    SQLALCHEMY_DATABASE_URI = "sqlite:///" + DATABASE
     CACHE_TYPE = "SimpleCache"
-    CACHE_DEFAULT_TIMEOUT = 300
+    CACHE_DEFAULT_TIMEOUT = 300  # seconds
 
 class ProductionConfig(Config):
     CACHE_TYPE = "SimpleCache"

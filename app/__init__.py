@@ -30,15 +30,10 @@ def create_app(config_name="development"):
         raise ValueError(f"Unknown config name: {config_name}")
 
 
-    db_path = app.config.get("DATABASE")
-    print("DB PATH (from config):", db_path)
-
-    @app.get("/debug-config")
-    def debug_config():
-        return {"slow_url": app.config.get("SLOW_SERVICE_BASE_URL")}
-    
-    if not db_path:
-        raise RuntimeError("DATABASE_PATH is not set...")
+    if not app.config.get("SQLALCHEMY_DATABASE_URI"):
+        raise RuntimeError(
+            "No database configured. Set the POSTGRES_* variables or DATABASE_PATH."
+        )
     
     db.init_app(app)
     migrate.init_app(app, db)
