@@ -89,3 +89,42 @@ Tokens are signed with `JWT_SECRET` (HS256), carry `sub`, `username`, `role`, `i
 users   (id, username UNIQUE, password_hash, role DEFAULT 'user')
 recipes (id, title UNIQUE, ingredients, instructions, is_public, user_id → users.id)
 ```
+## Running the app with Docker Compose (Flask API + Postgres)
+
+This project includes a Docker Compose setup that runs the API and a PostgreSQL database together.
+
+### 1. Environment setup
+
+1. Copy the example env file:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+2. Open `.env` and set:
+
+   - `JWT_SECRET` — a secure random string
+   - `INTERNAL_SERVICE_TOKEN` — any long random string
+   - `SLOW_SERVICE_BASE_URL` — URL of the slow service (or leave as the default for local dev)
+   - `TOKEN_TTL_MINUTES` — token lifetime in minutes
+
+   For Postgres, make sure these are present (values can match the defaults below):
+
+   ```bash
+   POSTGRES_USER=art_api_user
+   POSTGRES_PASSWORD=super-secret-password
+   POSTGRES_DB=art_api_db
+   POSTGRES_HOST=localhost   # overridden to "db" inside Docker
+   POSTGRES_PORT=5432
+   ```
+
+`.env` is **gitignored** and must not be committed. `.env.example` should contain all required keys with safe placeholder values only.
+
+---
+
+### 2. Start the stack
+
+From the project root:
+
+```bash
+docker compose up -d --build

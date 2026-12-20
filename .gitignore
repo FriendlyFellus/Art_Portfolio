@@ -25,3 +25,15 @@ Thumbs.db
 .pytest_cache/
 .coverage
 htmlcov/
+.env
+__pycache__/
+*.pyc
+*.db
+*.db.bak
+*.sqlite
+instance/
+migrations_old/
+folders_dump.txt
+all_code.txt
+tree.txt
+venv/
