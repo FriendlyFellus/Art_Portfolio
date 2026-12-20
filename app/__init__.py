@@ -53,6 +53,10 @@ def create_app(config_name="development"):
     app.register_blueprint(home_bp)
     app.register_blueprint(artworks_bp, url_prefix="/artworks")
 
+    @app.get("/health")
+    def health():
+        return jsonify({"status": "ok"}), 200
+
     from werkzeug.exceptions import HTTPException
 
     def error_response(code, message, status):
