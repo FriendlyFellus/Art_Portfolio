@@ -32,7 +32,6 @@ __pycache__/
 *.db.bak
 *.sqlite
 instance/
-migrations_old/
 folders_dump.txt
 all_code.txt
 tree.txt

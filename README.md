@@ -1,130 +1,282 @@
-# Recipe Box API — secured
+# Art Portfolio API
 
-This is the recipe-box API **as it stands at the end of BE104**: real users with
-hashed passwords, registration and login, JSON Web Tokens, ownership and admin
-rules, and a `before_request` hook plus decorators that guard every protected
-route in one place. Anonymous `DELETE /recipes/1` — the attack that opened BE104
-Unit 2 — now gets a 401.
+A Flask API for an art portfolio. Anyone can browse artworks. Signed-in artists
+create, edit and delete their own work and mark favorites. Admins can also edit
+or delete any artwork and list users.
 
-It is the **starting point for BE105**. If your own BE104 project works, keep
-using it. If it doesn't, or you want a clean known-good baseline, clone this one.
+Runs with Docker Compose (API + PostgreSQL). The live version runs on Render
+with a Neon Postgres database.
 
-It is deliberately still one file. Everything BE105 fixes is visible right here:
+## Features
 
-- `app.py` is a single file that does everything (BE105 Unit 1: package, application factory, blueprints).
-- The database path, token lifetime, and secret handling are hard-coded or loaded ad hoc (Unit 1: configuration classes and environments).
-- Every query is hand-written SQL (Unit 2: an ORM with migrations, plus caching and rate limiting).
-- Every request waits its turn — one slow call blocks the whole thing (Unit 3: asyncio and async/await).
-- Users and recipes live in the same process (Unit 4: microservices behind a gateway).
+- Public, paginated artwork browsing
+- JWT authentication (`Authorization: Bearer <token>`)
+- Artist-owned create, update and delete; admins can manage any artwork
+- Favorites and a "my artworks" list
+- Admin-only user listing (`/admin/users`)
+- Schema migrations with Flask-Migrate (Alembic)
 
-## Run it
+## Requirements
 
-```
-python -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env            # then put a real secret in .env
-python init_db.py
-python app.py
-```
+- Docker Desktop (includes Docker Compose)
+- Run every `docker compose` command from the project root, the folder that
+  contains `docker-compose.yml`
 
-Requires Python 3.10+. Generate a real secret with
-`python -c "import secrets; print(secrets.token_hex(32))"`. The `.env` file is
-gitignored — it must never be committed (`git check-ignore .env` prints the path
-when it is ignored).
+## 1. Environment variables
 
-`init_db.py` seeds three demo accounts and three recipes (one private):
-
-| username | password | role |
-|---|---|---|
-| admin | admin-pass-123 | admin |
-| alice | alice-pass-123 | user |
-| bob | bob-pass-123 | user |
-
-## Try it
+Copy the example file, then edit it:
 
 ```
-# log in and keep the token
-curl -s -X POST http://127.0.0.1:5000/login -H "Content-Type: application/json" \
-     -d '{"username": "alice", "password": "alice-pass-123"}'
-
-# use it (paste the token from the response)
-TOKEN=eyJ...
-curl -s http://127.0.0.1:5000/me -H "Authorization: Bearer $TOKEN"
-curl -s http://127.0.0.1:5000/recipes -H "Authorization: Bearer $TOKEN"
-curl -s -X POST http://127.0.0.1:5000/recipes -H "Authorization: Bearer $TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"title": "Toast", "ingredients": "bread", "is_public": false}'
-
-# the old attack is dead
-curl -i -X DELETE http://127.0.0.1:5000/recipes/1          # 401
+copy .env.example .env        # Windows cmd
+cp .env.example .env          # macOS / Linux / Git Bash
 ```
+
+| Variable | Purpose |
+|---|---|
+| `JWT_SECRET` | Signs login tokens. Use a long random value. The app will not start without it. |
+| `INTERNAL_SERVICE_TOKEN` | Shared secret for internal helpers. The app will not start without it. |
+| `TOKEN_TTL_MINUTES` | Token lifetime in minutes (default 60). |
+| `SLOW_SERVICE_BASE_URL` | URL of the slow helper service. Only needed if you use it. |
+| `POSTGRES_USER` | Database user. Postgres creates it on first start. |
+| `POSTGRES_PASSWORD` | Database password. |
+| `POSTGRES_DB` | Database name. |
+| `POSTGRES_HOST` | `localhost` for local runs. Compose overrides it to `db`. |
+| `POSTGRES_PORT` | `5432` |
+
+Generate a secret with:
+
+```
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Example `.env` (placeholders only, never commit real values):
+
+```
+JWT_SECRET=replace-with-a-long-random-value
+INTERNAL_SERVICE_TOKEN=replace-with-another-long-random-value
+TOKEN_TTL_MINUTES=60
+SLOW_SERVICE_BASE_URL=http://127.0.0.1:5001
+POSTGRES_USER=art_api_user
+POSTGRES_PASSWORD=change-me
+POSTGRES_DB=art_api_db
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5432
+```
+
+`.env` is gitignored and must never be committed.
+
+How the app picks a database: if `POSTGRES_USER`, `POSTGRES_PASSWORD`,
+`POSTGRES_DB` and `POSTGRES_HOST` are all set, it uses Postgres. Otherwise it
+falls back to SQLite using `DATABASE_PATH`. If neither is set, startup fails
+with "No database configured". Tests always use SQLite.
+
+## 2. Start the stack
+
+```
+docker compose up -d --build
+docker compose ps
+```
+
+`docker compose ps` should show `db` as `healthy` and `api` as `Up`.
+
+- `db` is Postgres 16. Its data lives in the named volume `pgdata`.
+- `api` runs Gunicorn (`wsgi:app`) on port 8000 inside the container.
+- The API is at **http://localhost:5005**. If that port is taken, change the
+  left side of `"5005:8000"` in `docker-compose.yml`.
+
+## 3. Run migrations
+
+A new database is empty. Create the tables once after the first start:
+
+```
+docker compose exec api flask db upgrade
+```
+
+You should see `Running upgrade  -> 4ceff64fe3d5, initial schema`. Confirm the
+tables exist (use the user and database names from your `.env`):
+
+```
+docker compose exec db psql -U art_api_user -d art_api_db -c "\dt"
+```
+
+Expected: `users`, `artworks`, `favorites`, `alembic_version`.
+
+Run `flask db upgrade` again whenever you pull new migrations.
+
+## 4. Verify it works
+
+These are Windows `cmd` commands. On bash, wrap the JSON in single quotes
+instead of escaping the double quotes.
+
+Browse artworks (public, no token). A fresh database returns `200` and
+`"total":0`:
+
+```
+curl -i http://localhost:5005/artworks
+```
+
+Register (expect `201`). The username must be 3 to 32 characters and the
+password 8 to 128. A second run returns `409` because the username exists:
+
+```
+curl -i -X POST http://localhost:5005/register -H "Content-Type: application/json" -d "{\"username\":\"testartist\",\"password\":\"Passw0rd!\"}"
+```
+
+Log in (expect `200` and a `token`):
+
+```
+curl -i -X POST http://localhost:5005/login -H "Content-Type: application/json" -d "{\"username\":\"testartist\",\"password\":\"Passw0rd!\"}"
+```
+
+Create an artwork. Replace `PASTE_TOKEN` with the token from login. Expect `201`:
+
+```
+curl -i -X POST http://localhost:5005/artworks -H "Content-Type: application/json" -H "Authorization: Bearer PASTE_TOKEN" -d "{\"title\":\"Sunset\",\"description\":\"Oil on canvas\",\"image_path\":\"sunset.jpg\"}"
+```
+
+Browse again. The artwork is listed with `"total":1`:
+
+```
+curl -i http://localhost:5005/artworks
+```
+
+Auth is enforced. Creating without a token returns `401`:
+
+```
+curl -i -X POST http://localhost:5005/artworks -H "Content-Type: application/json" -d "{\"title\":\"x\",\"description\":\"x\",\"image_path\":\"x.jpg\"}"
+```
+
+Rate limits apply (register 3 per minute, login 5 per minute). If you run these
+steps repeatedly and get `429`, wait a minute and retry.
+
+## 5. Check that data persists
+
+```
+docker compose down
+docker compose up -d
+curl -i http://localhost:5005/artworks
+```
+
+The artwork is still listed, because the data lives in the `pgdata` volume and
+`docker compose down` keeps volumes.
 
 ## Endpoints
 
 | Method | Path | Who | Success | Errors |
 |---|---|---|---|---|
-| POST | /register | anyone | 201 | 400 bad input · 409 username taken |
-| POST | /login | anyone | 200 + token | 400 bad input · 401 wrong credentials (same message either way) |
-| GET | /me | logged in | 200 | 401 |
-| GET | /users | admin | 200 | 401 · 403 |
-| GET | /recipes | anyone | 200 | |
-| GET | /recipes/&lt;id&gt; | anyone (public) · owner or admin (private) | 200 | 401 anonymous on private · 403 not the owner · 404 |
-| POST | /recipes | logged in | 201 | 400 · 401 · 409 duplicate title |
-| PATCH | /recipes/&lt;id&gt; | owner or admin | 200 | 400 · 401 · 403 · 404 · 409 |
-| DELETE | /recipes/&lt;id&gt; | owner or admin | 204 | 401 · 403 · 404 |
+| POST | `/register` | anyone | 201 | 400 bad input, 409 username taken, 429 |
+| POST | `/login` | anyone | 200 + token | 400, 401, 429 |
+| GET | `/profile` | logged in | 200 | 401, 404 |
+| PATCH | `/profile` | logged in | 200 | 400, 401, 409 |
+| GET | `/admin/users` | admin | 200 | 401, 403 |
+| GET | `/artworks` | anyone | 200 (paginated) | 400 bad page values |
+| GET | `/artworks/<id>` | anyone | 200 | 404 |
+| POST | `/artworks` | logged in | 201 | 400, 401 |
+| PATCH | `/artworks/<id>` | owner or admin | 200 | 400, 401, 403, 404 |
+| DELETE | `/artworks/<id>` | owner or admin | 204 | 401, 403, 404 |
+| GET | `/artworks/mine` | logged in | 200 | 401 |
+| POST | `/artworks/<id>/favorite` | logged in | 201 | 401, 404, 429 |
+| DELETE | `/artworks/<id>/favorite` | logged in | 204 | 401, 404, 429 |
+| GET | `/artworks/mine/favorites` | logged in | 200 | 401 |
 
-Rules the code enforces, in the order they run:
+Rules:
 
-1. **`before_request`** reads the `Authorization: Bearer <token>` header once. No header → anonymous request. A header that is not `Bearer …`, a token that does not verify, or an expired token → **401**, on every route.
-2. **`@login_required`** → 401 if the request is anonymous.
-3. **`@admin_required`** → 403 if the user's role is not `admin`.
-4. **Ownership**: on private reads, edits, and deletes the recipe's `user_id` must match the token's user, unless the user is an admin → otherwise **403**. `GET /recipes` shows public recipes to everyone, a user's own private recipes to that user, and everything to an admin.
+- Usernames are 3 to 32 characters. Passwords are 8 to 128 characters.
+- `/artworks` takes `?page=` (default 1) and `?per_page=` (default 10, max 50).
+- Creating an artwork needs `title`, `description` and `image_path`.
+- Rate limits: register 3 per minute, login 5 per minute, favorite and
+  unfavorite 10 per minute. Going over returns `429`.
 
-Tokens are signed with `JWT_SECRET` (HS256), carry `sub`, `username`, `role`, `iat`, `exp`, and expire after 60 minutes. Logout is client-side: discard the token. Passwords are stored only as `werkzeug.security` hashes.
-
-## Schema
+Errors use one JSON shape:
 
 ```
-users   (id, username UNIQUE, password_hash, role DEFAULT 'user')
-recipes (id, title UNIQUE, ingredients, instructions, is_public, user_id → users.id)
+{"error": {"code": "authentication_required", "message": "Authentication required."}}
 ```
-## Running the app with Docker Compose (Flask API + Postgres)
 
-This project includes a Docker Compose setup that runs the API and a PostgreSQL database together.
+Tokens are HS256 JWTs signed with `JWT_SECRET` and expire after
+`TOKEN_TTL_MINUTES`. A missing, invalid or expired token on a protected route
+returns `401`.
 
-### 1. Environment setup
+## Admin accounts
 
-1. Copy the example env file:
+Registration always creates a normal user, so there is no API call that creates
+an admin. To promote a user, update the database directly:
 
-   ```bash
-   cp .env.example .env
-   ```
+```
+docker compose exec db psql -U art_api_user -d art_api_db -c "UPDATE users SET role='admin' WHERE username='testartist';"
+```
 
-2. Open `.env` and set:
+Log in again afterward, because the role is stored in the token.
 
-   - `JWT_SECRET` — a secure random string
-   - `INTERNAL_SERVICE_TOKEN` — any long random string
-   - `SLOW_SERVICE_BASE_URL` — URL of the slow service (or leave as the default for local dev)
-   - `TOKEN_TTL_MINUTES` — token lifetime in minutes
+## Project layout
 
-   For Postgres, make sure these are present (values can match the defaults below):
+```
+app/                 app factory (create_app), config, extensions
+artworks_service/    artwork models, routes, helpers, service functions
+users_service/       user models and auth routes
+migrations/          Alembic migrations (flask db ...)
+wsgi.py              Gunicorn entry point (wsgi:app)
+Dockerfile           API image
+docker-compose.yml   API + Postgres
+```
 
-   ```bash
-   POSTGRES_USER=art_api_user
-   POSTGRES_PASSWORD=super-secret-password
-   POSTGRES_DB=art_api_db
-   POSTGRES_HOST=localhost   # overridden to "db" inside Docker
-   POSTGRES_PORT=5432
-   ```
+## Useful commands
 
-`.env` is **gitignored** and must not be committed. `.env.example` should contain all required keys with safe placeholder values only.
+| Command | What it does |
+|---|---|
+| `docker compose up -d --build` | Build and start everything |
+| `docker compose ps` | Show container status |
+| `docker compose logs api` | Show API logs |
+| `docker compose exec api flask db upgrade` | Apply migrations |
+| `docker compose down` | Stop and remove containers, keep data |
+| `docker compose down -v` | Stop and **delete all data** (removes `pgdata`) |
 
----
+## Changing the database schema
 
-### 2. Start the stack
+After editing a model, generate a migration, review it, and apply it:
 
-From the project root:
+```
+flask db migrate -m "describe the change"
+flask db upgrade
+```
 
-```bash
-docker compose up -d --build
+Read the generated file in `migrations/versions/` before committing it, and
+commit it together with the code that needs it.
+
+## Troubleshooting
+
+- **`no configuration file provided: not found`**: you are not in the project
+  root. `cd` into it and rerun.
+- **`port is already allocated`**: another program uses host port 5005. Change
+  the left side of the `ports` mapping.
+- **`relation "artworks" does not exist`**: migrations have not run on that
+  database. Run `docker compose exec api flask db upgrade`.
+- **App exits with `INTERNAL_SERVICE_TOKEN is not set` or
+  `JWT_SECRET must be set`**: add the missing value to `.env`.
+- **`No database configured`**: set all four of `POSTGRES_USER`,
+  `POSTGRES_PASSWORD`, `POSTGRES_DB` and `POSTGRES_HOST` in `.env`.
+- **Changes to code or migrations are ignored**: the image copies files at
+  build time. Rebuild with `docker compose up -d --build`.
+- **`429` responses**: you hit a rate limit. Wait a minute.
+
+## Deployment (Render + Neon)
+
+The live API runs on Render using the Dockerfile, with a Neon Postgres database.
+
+1. Create a Neon database and note the user, password, database name and host.
+2. On Render, create a web service from this repo (Docker) and set
+   `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_HOST`,
+   `POSTGRES_PORT=5432`, `JWT_SECRET` and `INTERNAL_SERVICE_TOKEN`.
+   Use new random secrets, not your local ones. Do not set `DATABASE_PATH`.
+3. Neon requires SSL. The app adds `sslmode=require` automatically for any
+   Postgres host other than `localhost` or `db`.
+4. Apply migrations to Neon once, from your machine: set the same `POSTGRES_*`
+   values in your terminal (never in `.env`), then run `flask db upgrade`.
+5. Check the live app. A fresh database returns `200` and `"total":0`:
+
+```
+curl -i https://art-portfolio-cs5r.onrender.com/artworks
+```
+
+Render's free tier sleeps when idle, so the first request after a pause can take
+30 to 60 seconds.

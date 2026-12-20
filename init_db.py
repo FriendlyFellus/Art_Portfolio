@@ -57,28 +57,28 @@ RECIPES = [
     ),
 ]
 
-connection = sqlite3.connect("recipes.db")
-connection.execute("PRAGMA foreign_keys = ON")
-connection.executescript(SCHEMA)
+def init_db(app):
+    db_path = app.config["DATABASE"]
+    print("Using db_path:", db_path)
+    connection = sqlite3.connect(db_path)
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.executescript(SCHEMA)
+    print("Schema applied")
 
-existing_users = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-if existing_users == 0:
-    connection.executemany(
-        "INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)",
-        [(u, generate_password_hash(p), r) for (u, p, r) in USERS],
-    )
-    ids = {
-        row[0]: row[1]
-        for row in connection.execute("SELECT username, id FROM users")
-    }
-    connection.executemany(
-        "INSERT INTO recipes (title, ingredients, instructions, is_public, user_id)"
-        " VALUES (?, ?, ?, ?, ?)",
-        [(t, i, s, p, ids[owner]) for (t, i, s, p, owner) in RECIPES],
-    )
-    connection.commit()
-    print(f"Created recipes.db: {len(USERS)} users and {len(RECIPES)} recipes.")
-    print("Demo logins: " + ", ".join(f"{u} / {p}" for (u, p, _) in USERS))
-else:
-    print(f"recipes.db already has {existing_users} users - nothing to do.")
-connection.close()
+    existing_users = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    if existing_users == 0:
+        connection.executemany(
+            "INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)",
+            [(u, generate_password_hash(p), r) for (u, p, r) in USERS],
+        )
+        ids = {
+            row[0]: row[1]
+            for row in connection.execute("SELECT username, id FROM users")
+        }
+        connection.executemany(
+            "INSERT INTO recipes (title, ingredients, instructions, is_public, user_id)"
+            " VALUES (?, ?, ?, ?, ?)",
+            [(t, i, s, p, ids[owner]) for (t, i, s, p, owner) in RECIPES],
+        )
+        connection.commit()
+    connection.close()
